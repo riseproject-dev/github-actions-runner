@@ -1,0 +1,39 @@
+name: Check Upstream and Build RISC-V Runner
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'   # Weekly, Monday at 02:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  UPSTREAM_REPO: actions/runner
+  MIN_VERSION: 2.337.0
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger build for missing releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSIONS=$(gh release list --repo "$UPSTREAM_REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
+                       --json tagName --jq '.[].tagName' | sed 's/^v//' | sort -V)
+          for VERSION in $VERSIONS; do
+            # Only versions greater or equal to MIN_VERSION
+            [ "$(printf '%s\n%s\n' "$MIN_VERSION" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] || continue
+            EXPECTED_TAG="v$VERSION-riscv64"
+            if gh release view "$EXPECTED_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "✅ Release $EXPECTED_TAG already exists"
+              continue
+            fi
+            echo "🚀 Dispatching build.yml for v$VERSION"
+            gh workflow run build.yml \
+              --ref  "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" \
+              -f version="$VERSION"
+          done

@@ -1,0 +1,288 @@
+name: Build RISC-V runner
+run-name: Build github-actions-runner v${{ inputs.version || 'latest' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream actions/runner version to build (e.g. 2.334.0). Leave empty to use latest.'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    name: Build github-actions-runner v${{ inputs.version || 'latest' }}
+    runs-on: ubuntu-24.04-riscv
+    permissions:
+      contents: write
+
+    outputs:
+      version-number: ${{ steps.resolve-version.outputs.runner_version }}
+      tag-name: ${{ steps.set-tag.outputs.tag_name }}
+
+    steps:
+    - name: Resolve version to build
+      id: resolve-version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [ -n "${{ inputs.version }}" ]; then
+          VERSION="${{ inputs.version }}"
+        else
+          echo "No version supplied, fetching latest from actions/runner..."
+          VERSION=$(gh release view --repo actions/runner --json tagName --jq .tagName)
+        fi
+        VERSION="${VERSION#v}"
+        echo "runner_version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "upstream_tag=v$VERSION"  >> "$GITHUB_OUTPUT"
+        echo "Building actions/runner v$VERSION"
+
+    - name: Checkout upstream actions/runner @ v${{ steps.resolve-version.outputs.runner_version }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: actions/runner
+        ref: ${{ steps.resolve-version.outputs.upstream_tag }}
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y liblttng-ust-dev libkrb5-dev zlib1g-dev libicu-dev \
+          libssl-dev libcurl4-openssl-dev libelf-dev libunwind-dev pkg-config wget tar libatomic1 \
+          patchelf binutils file
+
+    - name: Download and setup .NET 10.0.102 SDK
+      run: |
+        wget -q -O dotnet.tar.gz https://github.com/filipnavara/dotnet-riscv/releases/download/10.0.102/dotnet-sdk-10.0.102-linux-riscv64.tar.gz
+        mkdir -p _dotnetsdk/10.0.102
+        tar -xf dotnet.tar.gz -C _dotnetsdk/10.0.102
+        echo "10.0.102" > _dotnetsdk/10.0.102/.10.0.102
+        echo "$PWD/_dotnetsdk/10.0.102" >> $GITHUB_PATH
+        echo "DOTNET_ROOT=$PWD/_dotnetsdk/10.0.102" >> $GITHUB_ENV
+
+    - name: Create net8.0 runtime packs from net10.0
+      run: |
+        echo "=== Creating net8.0 runtime packs for RISC-V ==="
+        SDK_ROOT="_dotnetsdk/10.0.102"
+        PACKS_DIR="$SDK_ROOT/packs"
+        NET10_RUNTIME_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/" | head -1)
+        NET10_HOST_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/" | head -1)
+        NET10_ASPNET_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/" | head -1)
+        echo "Found net10.0 runtime version: $NET10_RUNTIME_VERSION"
+        echo "Found net10.0 host version:    $NET10_HOST_VERSION"
+        echo "Found net10.0 aspnet version:  $NET10_ASPNET_VERSION"
+        NET8_VERSION="8.0.23"
+        if [ ! -d "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET8_VERSION" ]; then
+          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET10_RUNTIME_VERSION" \
+                "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET8_VERSION"
+        fi
+        if [ ! -d "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET8_VERSION" ]; then
+          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET10_HOST_VERSION" \
+                "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET8_VERSION"
+        fi
+        if [ ! -d "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET8_VERSION" ]; then
+          cp -r "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET10_ASPNET_VERSION" \
+                "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET8_VERSION"
+        fi
+        echo "✅ net8.0 runtime packs created successfully"
+
+    - name: Update global.json files
+      run: |
+        for json_file in $(find . -name "global.json" -type f); do
+          if grep -q "sdk" "$json_file"; then
+            sed -i 's/"version".*:.*"[0-9].*"/"version": "10.0.102"/g' "$json_file"
+          fi
+        done
+
+    - name: Patch dev.sh for RISC-V and .NET 10
+      run: |
+        cd src
+        sed -i -E 's/DOTNETSDK_VERSION="[^"]*"/DOTNETSDK_VERSION="10.0.102"/' dev.sh
+        grep -q 'DOTNETSDK_VERSION="10.0.102"' dev.sh || { echo "❌ dev.sh patch failed"; exit 1; }
+        sed -i 's/("$RUNTIME_ID" != '\''linux-arm'\'')/("$RUNTIME_ID" != '\''linux-arm'\'') \&\& ("$RUNTIME_ID" != '\''linux-riscv64'\'')/' dev.sh
+        sed -i '/aarch64) RUNTIME_ID="linux-arm64";;/a\            riscv64) RUNTIME_ID="linux-riscv64";;' dev.sh
+
+    - name: Patch SelfUpdater and SelfUpdaterV2 to disable auto-update for RISC-V
+      run: |
+        echo "=== Patching SelfUpdater.cs ==="
+        python3 - "src/Runner.Listener/SelfUpdater.cs" <<'PYEOF'
+        import sys, re
+        path = sys.argv[1]
+        with open(path) as f:
+            content = f.read()
+        pattern = r'(private async Task<bool> UpdateNeeded\([^)]*\)\s*\{)'
+        replacement = r'''\1
+                    // Auto-update disabled: no linux-riscv64 package exists on GitHub releases
+                    Trace.Info($"Auto-update disabled for RISC-V build. Skipping update check.");
+                    return false;
+        #pragma warning disable CS0162'''
+        new_content, n = re.subn(pattern, replacement, content, count=1)
+        if n == 0:
+            print("ERROR: Could not find UpdateNeeded() method in SelfUpdater.cs")
+            sys.exit(1)
+        with open(path, 'w') as f:
+            f.write(new_content)
+        print("✅ Patched SelfUpdater.cs")
+        PYEOF
+
+        echo "=== Patching SelfUpdaterV2.cs ==="
+        python3 - "src/Runner.Listener/SelfUpdaterV2.cs" <<'PYEOF'
+        import sys, re
+        path = sys.argv[1]
+        with open(path) as f:
+            content = f.read()
+        pattern = r'(Busy = true;\s*try\s*\{)'
+        replacement = r'''\1
+                    // Auto-update disabled: no linux-riscv64 package exists on GitHub releases
+                    Trace.Info($"Auto-update disabled for RISC-V build. Skipping update.");
+                    Busy = false;
+                    return false;
+        #pragma warning disable CS0162'''
+        new_content, n = re.subn(pattern, replacement, content, count=1)
+        if n == 0:
+            print("ERROR: Could not find patch location in SelfUpdaterV2.cs")
+            sys.exit(1)
+        with open(path, 'w') as f:
+            f.write(new_content)
+        print("✅ Patched SelfUpdaterV2.cs")
+        PYEOF
+
+    - name: Add linux-riscv64 to RuntimeIdentifiers
+      run: |
+        find src -name "*.csproj" -type f | while read csproj; do
+          if grep -q "<RuntimeIdentifiers>" "$csproj"; then
+            if ! grep "<RuntimeIdentifiers>" "$csproj" | grep -q "linux-riscv64"; then
+              sed -i 's/<RuntimeIdentifiers>\(.*\)<\/RuntimeIdentifiers>/<RuntimeIdentifiers>\1;linux-riscv64<\/RuntimeIdentifiers>/' "$csproj"
+            fi
+          fi
+        done
+
+    - name: Patch VarUtil to detect RISC-V architecture
+      run: |
+        VARUTIL_FILE="src/Runner.Common/Util/VarUtil.cs"
+        cp "$VARUTIL_FILE" "${VARUTIL_FILE}.backup"
+        sed -i '/get$/,/switch (Constants.Runner.PlatformArchitecture)/ {
+          /switch (Constants.Runner.PlatformArchitecture)/ i\                var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString();\
+                if (arch.Contains("RiscV", System.StringComparison.OrdinalIgnoreCase)) { return "RISCV64"; }
+        }' "$VARUTIL_FILE"
+        echo "✅ Patched VarUtil.cs"
+
+    - name: Register linux-riscv64 for net8.0
+      run: |
+        PROPS_FILE="_dotnetsdk/10.0.102/sdk/10.0.102/Microsoft.NETCoreSdk.BundledVersions.props"
+        cp "$PROPS_FILE" "${PROPS_FILE}.backup"
+        sed -i '0,/AppHostRuntimeIdentifiers=.*freebsd-arm64"/{s/freebsd-arm64"/freebsd-arm64;linux-riscv64;linux-musl-riscv64"/}' "$PROPS_FILE"
+        sed -i '0,/RuntimePackRuntimeIdentifiers=.*freebsd-arm64"/{s/freebsd-arm64"/freebsd-arm64;linux-riscv64;linux-musl-riscv64"/}' "$PROPS_FILE"
+        if grep -q 'RuntimePackRuntimeIdentifiers.*linux-riscv64' "$PROPS_FILE"; then
+          echo "✅ linux-riscv64 added to net8.0 runtime and apphost support"
+        else
+          echo "❌ Failed to add linux-riscv64"
+          exit 1
+        fi
+
+    - name: Build with Self-Contained
+      run: |
+        cd src
+        ./dev.sh layout Release linux-riscv64
+
+    - name: Download and setup Node.js 20 and 24 for RISC-V
+      run: |
+        mkdir -p _layout/externals/node20 _layout/externals/node24
+
+        wget -q -O node20-riscv64.tar.gz "https://unofficial-builds.nodejs.org/download/release/v20.9.0/node-v20.9.0-linux-riscv64.tar.gz"
+        tar -xzf node20-riscv64.tar.gz -C _layout/externals/node20 --strip-components=1
+        rm node20-riscv64.tar.gz
+        chmod +x _layout/externals/node20/bin/node
+        echo "✅ Node.js 20: $(_layout/externals/node20/bin/node --version)"
+
+        wget -q -O node24-riscv64.tar.gz "https://github.com/alitariq4589/nodejs-riscv/releases/download/v24.7.0/nodejs-24.7.0-riscv64-linux.tar.gz"
+        tar -xzf node24-riscv64.tar.gz -C _layout/externals/node24 --strip-components=1
+        rm node24-riscv64.tar.gz
+        chmod +x _layout/externals/node24/bin/node
+        echo "✅ Node.js 24: $(_layout/externals/node24/bin/node --version)"
+
+    - name: Verify Build Output
+      run: |
+        for app in "Runner.Listener" "Runner.Worker" "Runner.PluginHost"; do
+          BIN_PATH="_layout/bin/$app"
+          DLL_PATH="_layout/bin/${app}.dll"
+          if [ -f "$BIN_PATH" ]; then
+            file "$BIN_PATH"
+          fi
+          if [ ! -f "$DLL_PATH" ]; then
+            echo "❌ $DLL_PATH missing!"; exit 1
+          fi
+        done
+
+    - name: Test Runner Execution
+      run: |
+        cd _layout/bin
+        if [ -f "Runner.Listener" ]; then
+          ./Runner.Listener --version
+        elif [ -f "Runner.Listener.dll" ]; then
+          dotnet Runner.Listener.dll --version
+        else
+          echo "❌ No executable found!"; exit 1
+        fi
+
+    - name: Package
+      run: |
+        cd src
+        ./dev.sh package Release linux-riscv64
+
+    - name: Sanity-check version
+      id: check-version
+      run: |
+        BUILT=$(cat src/runnerversion | tr -d '[:space:]')
+        EXPECTED="${{ steps.resolve-version.outputs.runner_version }}"
+        echo "Built version:    $BUILT"
+        echo "Expected version: $EXPECTED"
+        if [ "$BUILT" != "$EXPECTED" ]; then
+          echo "❌ Built version does not match upstream tag we checked out"
+          exit 1
+        fi
+        echo "runner_version=$BUILT" >> "$GITHUB_OUTPUT"
+
+    - name: Set tag name
+      id: set-tag
+      run: |
+        echo "tag_name=v${{ steps.check-version.outputs.runner_version }}-riscv64" >> "$GITHUB_OUTPUT"
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}
+        path: "_package/actions-runner-linux-riscv64-*.tar.gz"
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      with:
+        tag_name: ${{ steps.set-tag.outputs.tag_name }}
+        target_commitish: ${{ github.sha }}
+        name: "GitHub Actions Runner ${{ steps.check-version.outputs.runner_version }} for RISC-V (net8.0)"
+        body: |
+          # GitHub Actions Runner for RISC-V
+
+          **Version:** ${{ steps.check-version.outputs.runner_version }}
+          **Architecture:** linux-riscv64
+          **Target Framework:** net8.0
+          **Upstream tag:** ${{ steps.resolve-version.outputs.upstream_tag }}
+
+          Built directly from upstream `actions/runner` at the tag above, with RISC-V patches applied at build time. The fork is not modified.
+
+          ## Installation
+          ```bash
+          wget https://github.com/${{ github.repository }}/releases/download/${{ steps.set-tag.outputs.tag_name }}/actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}.tar.gz
+          mkdir actions-runner && cd actions-runner
+          tar xzf ../actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}.tar.gz
+          ./config.sh --url https://github.com/YOUR-ORG/YOUR-REPO --token YOUR-TOKEN
+          ./run.sh
+          ```
+
+          ## Credits
+          - Original: https://github.com/actions/runner
+          - .NET RISC-V port: https://github.com/filipnavara/dotnet-riscv
+        files: _package/actions-runner-linux-riscv64-*.tar.gz
+        draft: false
+        prerelease: false
+        fail_on_unmatched_files: true
