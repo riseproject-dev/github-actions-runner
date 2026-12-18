@@ -1,0 +1,21 @@
+diff --git a/src/dev.sh b/src/dev.sh
+index 6eb6df2..9bf0f43 100755
+--- a/src/dev.sh
++++ b/src/dev.sh
+@@ -57,6 +57,7 @@ elif [[ "$CURRENT_PLATFORM" == 'linux' ]]; then
+                 exit 1
+                 ;;
+             aarch64) RUNTIME_ID="linux-arm64";;
++            riscv64) RUNTIME_ID="linux-riscv64";;
+         esac
+     fi
+ elif [[ "$CURRENT_PLATFORM" == 'darwin' ]]; then
+@@ -83,7 +84,7 @@ if [[ "$CURRENT_PLATFORM" == 'windows' ]]; then
+         exit 1
+     fi
+ elif [[ "$CURRENT_PLATFORM" == 'linux' ]]; then
+-    if [[ ("$RUNTIME_ID" != 'linux-x64') && ("$RUNTIME_ID" != 'linux-x86') && ("$RUNTIME_ID" != 'linux-arm64') ]]; then
++    if [[ ("$RUNTIME_ID" != 'linux-x64') && ("$RUNTIME_ID" != 'linux-x86') && ("$RUNTIME_ID" != 'linux-arm64') && ("$RUNTIME_ID" != 'linux-riscv64') ]]; then
+        echo "Failed: Can't build $RUNTIME_ID package $CURRENT_PLATFORM" >&2
+        exit 1
+     fi

@@ -44,6 +44,12 @@ jobs:
         repository: actions/runner
         ref: ${{ steps.resolve-version.outputs.upstream_tag }}
 
+    - name: Checkout RISC-V patches
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: _riscv
+        sparse-checkout: patches
+
     - name: Install dependencies
       run: |
         sudo apt-get update
@@ -94,78 +100,22 @@ jobs:
           fi
         done
 
-    - name: Patch dev.sh for RISC-V and .NET 10
+    - name: Set .NET SDK version in dev.sh
       run: |
         cd src
         sed -i -E 's/DOTNETSDK_VERSION="[^"]*"/DOTNETSDK_VERSION="10.0.102"/' dev.sh
         grep -q 'DOTNETSDK_VERSION="10.0.102"' dev.sh || { echo "❌ dev.sh patch failed"; exit 1; }
-        sed -i 's/("$RUNTIME_ID" != '\''linux-arm'\'')/("$RUNTIME_ID" != '\''linux-arm'\'') \&\& ("$RUNTIME_ID" != '\''linux-riscv64'\'')/' dev.sh
-        sed -i '/aarch64) RUNTIME_ID="linux-arm64";;/a\            riscv64) RUNTIME_ID="linux-riscv64";;' dev.sh
 
-    - name: Patch SelfUpdater and SelfUpdaterV2 to disable auto-update for RISC-V
+    - name: Apply RISC-V patches
       run: |
-        echo "=== Patching SelfUpdater.cs ==="
-        python3 - "src/Runner.Listener/SelfUpdater.cs" <<'PYEOF'
-        import sys, re
-        path = sys.argv[1]
-        with open(path) as f:
-            content = f.read()
-        pattern = r'(private async Task<bool> UpdateNeeded\([^)]*\)\s*\{)'
-        replacement = r'''\1
-                    // Auto-update disabled: no linux-riscv64 package exists on GitHub releases
-                    Trace.Info($"Auto-update disabled for RISC-V build. Skipping update check.");
-                    return false;
-        #pragma warning disable CS0162'''
-        new_content, n = re.subn(pattern, replacement, content, count=1)
-        if n == 0:
-            print("ERROR: Could not find UpdateNeeded() method in SelfUpdater.cs")
-            sys.exit(1)
-        with open(path, 'w') as f:
-            f.write(new_content)
-        print("✅ Patched SelfUpdater.cs")
-        PYEOF
-
-        echo "=== Patching SelfUpdaterV2.cs ==="
-        python3 - "src/Runner.Listener/SelfUpdaterV2.cs" <<'PYEOF'
-        import sys, re
-        path = sys.argv[1]
-        with open(path) as f:
-            content = f.read()
-        pattern = r'(Busy = true;\s*try\s*\{)'
-        replacement = r'''\1
-                    // Auto-update disabled: no linux-riscv64 package exists on GitHub releases
-                    Trace.Info($"Auto-update disabled for RISC-V build. Skipping update.");
-                    Busy = false;
-                    return false;
-        #pragma warning disable CS0162'''
-        new_content, n = re.subn(pattern, replacement, content, count=1)
-        if n == 0:
-            print("ERROR: Could not find patch location in SelfUpdaterV2.cs")
-            sys.exit(1)
-        with open(path, 'w') as f:
-            f.write(new_content)
-        print("✅ Patched SelfUpdaterV2.cs")
-        PYEOF
-
-    - name: Add linux-riscv64 to RuntimeIdentifiers
-      run: |
-        find src -name "*.csproj" -type f | while read csproj; do
-          if grep -q "<RuntimeIdentifiers>" "$csproj"; then
-            if ! grep "<RuntimeIdentifiers>" "$csproj" | grep -q "linux-riscv64"; then
-              sed -i 's/<RuntimeIdentifiers>\(.*\)<\/RuntimeIdentifiers>/<RuntimeIdentifiers>\1;linux-riscv64<\/RuntimeIdentifiers>/' "$csproj"
-            fi
-          fi
+        PATCH_DIR="_riscv/patches/${{ steps.resolve-version.outputs.runner_version }}"
+        if [ ! -d "$PATCH_DIR" ]; then
+          echo "❌ No patches for v${{ steps.resolve-version.outputs.runner_version }} in $PATCH_DIR"; exit 1
+        fi
+        for patch in "$PATCH_DIR"/*.patch; do
+          echo "Applying $patch"
+          git apply "$patch"
         done
-
-    - name: Patch VarUtil to detect RISC-V architecture
-      run: |
-        VARUTIL_FILE="src/Runner.Common/Util/VarUtil.cs"
-        cp "$VARUTIL_FILE" "${VARUTIL_FILE}.backup"
-        sed -i '/get$/,/switch (Constants.Runner.PlatformArchitecture)/ {
-          /switch (Constants.Runner.PlatformArchitecture)/ i\                var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString();\
-                if (arch.Contains("RiscV", System.StringComparison.OrdinalIgnoreCase)) { return "RISCV64"; }
-        }' "$VARUTIL_FILE"
-        echo "✅ Patched VarUtil.cs"
 
     - name: Register linux-riscv64 for net8.0
       run: |
