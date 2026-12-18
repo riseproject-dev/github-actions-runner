@@ -12,6 +12,7 @@ on:
 
 env:
   DOTNET_SDK_VERSION: 11.0.101
+  NODE24_VERSION: 24.24.0
 
 jobs:
   build:
@@ -147,17 +148,10 @@ jobs:
         cd src
         ./dev.sh layout Release linux-riscv64
 
-    - name: Download and setup Node.js 20 and 24 for RISC-V
+    - name: Download and setup Node.js ${{ env.NODE24_VERSION }} for RISC-V
       run: |
-        mkdir -p _layout/externals/node20 _layout/externals/node24
-
-        wget -q -O node20-riscv64.tar.gz "https://unofficial-builds.nodejs.org/download/release/v20.9.0/node-v20.9.0-linux-riscv64.tar.gz"
-        tar -xzf node20-riscv64.tar.gz -C _layout/externals/node20 --strip-components=1
-        rm node20-riscv64.tar.gz
-        chmod +x _layout/externals/node20/bin/node
-        echo "✅ Node.js 20: $(_layout/externals/node20/bin/node --version)"
-
-        wget -q -O node24-riscv64.tar.gz "https://github.com/alitariq4589/nodejs-riscv/releases/download/v24.7.0/nodejs-24.7.0-riscv64-linux.tar.gz"
+        mkdir -p _layout/externals/node24
+        wget -q -O node24-riscv64.tar.gz "https://unofficial-builds.nodejs.org/download/release/v$NODE24_VERSION/node-v$NODE24_VERSION-linux-riscv64.tar.gz"
         tar -xzf node24-riscv64.tar.gz -C _layout/externals/node24 --strip-components=1
         rm node24-riscv64.tar.gz
         chmod +x _layout/externals/node24/bin/node
