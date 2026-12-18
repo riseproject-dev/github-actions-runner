@@ -10,6 +10,9 @@ on:
         type: string
         default: ''
 
+env:
+  DOTNET_SDK_VERSION: 11.0.101
+
 jobs:
   build:
     name: Build github-actions-runner v${{ inputs.version || 'latest' }}
@@ -57,37 +60,43 @@ jobs:
           libssl-dev libcurl4-openssl-dev libelf-dev libunwind-dev pkg-config wget tar libatomic1 \
           patchelf binutils file
 
-    - name: Download and setup .NET 10.0.102 SDK
+    - name: Download and setup .NET ${{ env.DOTNET_SDK_VERSION }} SDK
       run: |
-        wget -q -O dotnet.tar.gz https://github.com/filipnavara/dotnet-riscv/releases/download/10.0.102/dotnet-sdk-10.0.102-linux-riscv64.tar.gz
-        mkdir -p _dotnetsdk/10.0.102
-        tar -xf dotnet.tar.gz -C _dotnetsdk/10.0.102
-        echo "10.0.102" > _dotnetsdk/10.0.102/.10.0.102
-        echo "$PWD/_dotnetsdk/10.0.102" >> $GITHUB_PATH
-        echo "DOTNET_ROOT=$PWD/_dotnetsdk/10.0.102" >> $GITHUB_ENV
+        wget -q -O dotnet.tar.gz https://github.com/filipnavara/dotnet-riscv/releases/download/$DOTNET_SDK_VERSION/dotnet-sdk-$DOTNET_SDK_VERSION-linux-riscv64.tar.gz
+        mkdir -p _dotnetsdk/$DOTNET_SDK_VERSION
+        tar -xf dotnet.tar.gz -C _dotnetsdk/$DOTNET_SDK_VERSION
+        echo "$DOTNET_SDK_VERSION" > _dotnetsdk/$DOTNET_SDK_VERSION/.$DOTNET_SDK_VERSION
+        echo "$PWD/_dotnetsdk/$DOTNET_SDK_VERSION" >> $GITHUB_PATH
+        echo "DOTNET_ROOT=$PWD/_dotnetsdk/$DOTNET_SDK_VERSION" >> $GITHUB_ENV
 
-    - name: Create net8.0 runtime packs from net10.0
+    - name: Create net8.0 runtime packs from the SDK runtime packs
       run: |
         echo "=== Creating net8.0 runtime packs for RISC-V ==="
-        SDK_ROOT="_dotnetsdk/10.0.102"
+        SDK_ROOT="_dotnetsdk/$DOTNET_SDK_VERSION"
         PACKS_DIR="$SDK_ROOT/packs"
-        NET10_RUNTIME_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/" | head -1)
-        NET10_HOST_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/" | head -1)
-        NET10_ASPNET_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/" | head -1)
-        echo "Found net10.0 runtime version: $NET10_RUNTIME_VERSION"
-        echo "Found net10.0 host version:    $NET10_HOST_VERSION"
-        echo "Found net10.0 aspnet version:  $NET10_ASPNET_VERSION"
-        NET8_VERSION="8.0.23"
+        SDK_RUNTIME_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/" | head -1)
+        SDK_HOST_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/" | head -1)
+        SDK_ASPNET_VERSION=$(ls -1 "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/" | head -1)
+        echo "Found SDK runtime version: $SDK_RUNTIME_VERSION"
+        echo "Found SDK host version:    $SDK_HOST_VERSION"
+        echo "Found SDK aspnet version:  $SDK_ASPNET_VERSION"
+        # net8.0 runtime pack version the SDK resolves to (TargetLatestRuntimePatch)
+        NET8_VERSION=$(grep -A6 '<KnownFrameworkReference Include="Microsoft.NETCore.App"' \
+                         "$SDK_ROOT/sdk/$DOTNET_SDK_VERSION/Microsoft.NETCoreSdk.BundledVersions.props" \
+                       | grep -A4 'TargetFramework="net8.0"' \
+                       | grep -m1 -oP 'LatestRuntimeFrameworkVersion="\K[^"]+')
+        [ -n "$NET8_VERSION" ] || { echo "❌ Could not find net8.0 runtime version"; exit 1; }
+        echo "net8.0 runtime version:    $NET8_VERSION"
         if [ ! -d "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET8_VERSION" ]; then
-          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET10_RUNTIME_VERSION" \
+          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$SDK_RUNTIME_VERSION" \
                 "$PACKS_DIR/Microsoft.NETCore.App.Runtime.linux-riscv64/$NET8_VERSION"
         fi
         if [ ! -d "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET8_VERSION" ]; then
-          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET10_HOST_VERSION" \
+          cp -r "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$SDK_HOST_VERSION" \
                 "$PACKS_DIR/Microsoft.NETCore.App.Host.linux-riscv64/$NET8_VERSION"
         fi
         if [ ! -d "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET8_VERSION" ]; then
-          cp -r "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET10_ASPNET_VERSION" \
+          cp -r "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$SDK_ASPNET_VERSION" \
                 "$PACKS_DIR/Microsoft.AspNetCore.App.Runtime.linux-riscv64/$NET8_VERSION"
         fi
         echo "✅ net8.0 runtime packs created successfully"
@@ -96,15 +105,15 @@ jobs:
       run: |
         for json_file in $(find . -name "global.json" -type f); do
           if grep -q "sdk" "$json_file"; then
-            sed -i 's/"version".*:.*"[0-9].*"/"version": "10.0.102"/g' "$json_file"
+            sed -i 's/"version".*:.*"[0-9].*"/"version": "'"$DOTNET_SDK_VERSION"'"/g' "$json_file"
           fi
         done
 
     - name: Set .NET SDK version in dev.sh
       run: |
         cd src
-        sed -i -E 's/DOTNETSDK_VERSION="[^"]*"/DOTNETSDK_VERSION="10.0.102"/' dev.sh
-        grep -q 'DOTNETSDK_VERSION="10.0.102"' dev.sh || { echo "❌ dev.sh patch failed"; exit 1; }
+        sed -i -E 's/DOTNETSDK_VERSION="[^"]*"/DOTNETSDK_VERSION="'"$DOTNET_SDK_VERSION"'"/' dev.sh
+        grep -q "DOTNETSDK_VERSION=\"$DOTNET_SDK_VERSION\"" dev.sh || { echo "❌ dev.sh patch failed"; exit 1; }
 
     - name: Apply RISC-V patches
       run: |
@@ -119,7 +128,7 @@ jobs:
 
     - name: Register linux-riscv64 for net8.0
       run: |
-        PROPS_FILE="_dotnetsdk/10.0.102/sdk/10.0.102/Microsoft.NETCoreSdk.BundledVersions.props"
+        PROPS_FILE="_dotnetsdk/$DOTNET_SDK_VERSION/sdk/$DOTNET_SDK_VERSION/Microsoft.NETCoreSdk.BundledVersions.props"
         cp "$PROPS_FILE" "${PROPS_FILE}.backup"
         sed -i '0,/AppHostRuntimeIdentifiers=.*freebsd-arm64"/{s/freebsd-arm64"/freebsd-arm64;linux-riscv64;linux-musl-riscv64"/}' "$PROPS_FILE"
         sed -i '0,/RuntimePackRuntimeIdentifiers=.*freebsd-arm64"/{s/freebsd-arm64"/freebsd-arm64;linux-riscv64;linux-musl-riscv64"/}' "$PROPS_FILE"
