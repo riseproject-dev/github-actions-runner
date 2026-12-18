@@ -23,12 +23,12 @@ jobs:
         run: |
           VERSIONS=$(gh release list --repo "$UPSTREAM_REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
                        --json tagName --jq '.[].tagName' | sed 's/^v//' | sort -V)
+          RELEASES=$(gh release list --repo "${{ github.repository }}" --limit 1000 --json tagName --jq '.[].tagName')
           for VERSION in $VERSIONS; do
             # Only versions greater or equal to MIN_VERSION
             [ "$(printf '%s\n%s\n' "$MIN_VERSION" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] || continue
-            EXPECTED_TAG="v$VERSION-riscv64"
-            if gh release view "$EXPECTED_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              echo "✅ Release $EXPECTED_TAG already exists"
+            if echo "$RELEASES" | grep -qE "^v${VERSION//./\\.}-riscv64(-[0-9]{14})?$"; then
+              echo "✅ A release for v$VERSION already exists"
               continue
             fi
             echo "🚀 Dispatching build.yml for v$VERSION"

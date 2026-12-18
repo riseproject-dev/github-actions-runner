@@ -208,7 +208,7 @@ jobs:
     - name: Set tag name
       id: set-tag
       run: |
-        echo "tag_name=v${{ steps.check-version.outputs.runner_version }}-riscv64" >> "$GITHUB_OUTPUT"
+        echo "tag_name=v${{ steps.check-version.outputs.runner_version }}-riscv64-$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
 
     - name: Upload artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -221,7 +221,7 @@ jobs:
       with:
         tag_name: ${{ steps.set-tag.outputs.tag_name }}
         target_commitish: ${{ github.sha }}
-        name: "GitHub Actions Runner ${{ steps.check-version.outputs.runner_version }} for RISC-V (net8.0)"
+        name: "GitHub Actions Runner ${{ steps.check-version.outputs.runner_version }} for RISC-V"
         body: |
           # GitHub Actions Runner for RISC-V
 

@@ -1,6 +1,6 @@
 # GitHub Actions Runner for RISC-V
 
-This repository builds the [GitHub Actions runner](https://github.com/actions/runner) for `linux-riscv64` and publishes it as GitHub releases tagged `v<version>-riscv64`. It is built natively on real RISC-V hardware: no emulation, no cross-compilation.
+This repository builds the [GitHub Actions runner](https://github.com/actions/runner) for `linux-riscv64` and publishes it as GitHub releases tagged `v<version>-riscv64-<YYYYMMDDHHMMSS>`. Every build is a new, immutable release. It is built natively on real RISC-V hardware: no emulation, no cross-compilation.
 
 It is maintained by [RISE](https://riseproject.dev/) and is the runner used by [RISC-V GitHub Runners](https://ci.riseproject.dev/), a managed GitHub Actions runner service on RISC-V hardware, free of charge for open source projects. To run your workflows on RISC-V without hosting a runner yourself, install the GitHub App on your [organization](https://github.com/apps/rise-risc-v-runners) or [personal account](https://github.com/apps/rise-risc-v-runners-personal) and set `runs-on: ubuntu-24.04-riscv`.
 
@@ -15,7 +15,8 @@ Based on [Cloud-V-10xE/github-runner-riscv](https://github.com/Cloud-V-10xE/gith
 
 ```bash
 VERSION=2.339.1
-wget https://github.com/riseproject-dev/github-actions-runner/releases/download/v$VERSION-riscv64/actions-runner-linux-riscv64-$VERSION.tar.gz
+TAG=v2.339.1-riscv64  # pick the release tag from https://github.com/riseproject-dev/github-actions-runner/releases
+wget https://github.com/riseproject-dev/github-actions-runner/releases/download/$TAG/actions-runner-linux-riscv64-$VERSION.tar.gz
 mkdir actions-runner && cd actions-runner
 tar xzf ../actions-runner-linux-riscv64-$VERSION.tar.gz
 ./config.sh --url https://github.com/<org>/<repo> --token <token>
