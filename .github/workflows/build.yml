@@ -11,7 +11,7 @@ on:
         default: ''
 
 env:
-  DOTNET_SDK_VERSION: 11.0.101
+  DOTNET_SDK_VERSION: 10.0.102
   NODE24_VERSION: 24.24.0
 
 jobs:
