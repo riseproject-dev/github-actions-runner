@@ -11,7 +11,7 @@ on:
         default: ''
 
 env:
-  DOTNET_SDK_VERSION: 11.0.101
+  DOTNET_SDK_VERSION: 10.0.102
   # unofficial-builds node 24.22.1 segfaults running any JS on our boards (works with --jitless)
   NODE_VERSION_OVERRIDES: 24.22.1=24.24.0
 
