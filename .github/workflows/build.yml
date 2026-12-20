@@ -249,7 +249,7 @@ jobs:
       id: app-token
       uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
       with:
-        client-id: ${{ vars.RISEPROJECT_GHA_TESTING_APP_CLIENT_ID }}
+        client-id: ${{ vars.RISEPROJECT_GHA_TESTING_APP_CLIENT_ID || secrets.RISEPROJECT_GHA_TESTING_APP_CLIENT_ID }}
         private-key: ${{ secrets.RISEPROJECT_GHA_TESTING_APP_PRIVATE_KEY }}
         permission-administration: write
 
