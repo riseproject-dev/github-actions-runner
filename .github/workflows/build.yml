@@ -18,11 +18,12 @@ jobs:
     name: Build github-actions-runner v${{ inputs.version || 'latest' }}
     runs-on: ubuntu-24.04-riscv
     permissions:
-      contents: write
+      contents: read
 
     outputs:
-      version-number: ${{ steps.resolve-version.outputs.runner_version }}
+      version-number: ${{ steps.check-version.outputs.runner_version }}
       tag-name: ${{ steps.set-tag.outputs.tag_name }}
+      artifact-name: actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}
 
     steps:
     - name: Resolve version to build
@@ -231,27 +232,152 @@ jobs:
         name: actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}
         path: "_package/actions-runner-linux-riscv64-*.tar.gz"
 
+  # Register the build as an ephemeral runner and run a real job on it before
+  # releasing: some regressions (e.g. a deadlock connecting to GitHub) only
+  # show up once the runner talks to the service.
+  test-runner:
+    name: Run the built runner
+    needs: build
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 45
+    permissions:
+      actions: write
+    env:
+      RUNNER_LABEL: test-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+    - name: Create GitHub App token
+      id: app-token
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.RISEPROJECT_GHA_TESTING_APP_CLIENT_ID }}
+        private-key: ${{ secrets.RISEPROJECT_GHA_TESTING_APP_PRIVATE_KEY }}
+        permission-administration: write
+
+    - name: Download the built runner
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ needs.build.outputs.artifact-name }}
+        path: _package
+
+    - name: Register the built runner
+      id: register
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      run: |
+        mkdir _runner
+        tar -xzf _package/actions-runner-linux-riscv64-*.tar.gz -C _runner
+        gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
+          -f name="$RUNNER_LABEL" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" -f work_folder=_work > _jit.json
+        echo "runner_id=$(jq -r .runner.id _jit.json)" >> "$GITHUB_OUTPUT"
+        jq -r .encoded_jit_config _jit.json > _runner/.jitconfig
+        rm _jit.json
+
+    - name: Run the built runner until it has run the smoke test job
+      working-directory: _runner
+      run: |
+        JITCONFIG=$(cat .jitconfig); rm .jitconfig
+        echo "::add-mask::$JITCONFIG"
+        # A clean environment, so the outer runner's GITHUB_*/RUNNER_* variables do not leak in
+        env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 USER="$USER" \
+          timeout 1800 ./run.sh --jitconfig "$JITCONFIG" > runner.log 2>&1 &
+        RUNNER_PID=$!
+        for _ in $(seq 300); do
+          grep -q "Listening for Jobs" runner.log && break
+          kill -0 "$RUNNER_PID" 2>/dev/null || break
+          sleep 1
+        done
+        if ! grep -q "Listening for Jobs" runner.log; then
+          cat runner.log
+          echo "❌ The built runner did not start listening for jobs within 5 minutes"
+          kill "$RUNNER_PID" 2>/dev/null || true
+          exit 1
+        fi
+        echo "✅ The built runner is listening for jobs"
+        RC=0; wait "$RUNNER_PID" || RC=$?
+        cat runner.log
+        [ "$RC" = 0 ] || { echo "❌ The built runner exited with $RC"; exit 1; }
+
+    - name: Upload the built runner's logs
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test-runner-diag
+        path: |
+          _runner/runner.log
+          _runner/_diag/
+        retention-days: 7
+        if-no-files-found: ignore
+
+    - name: Unregister the built runner
+      if: always() && steps.register.outputs.runner_id
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      run: gh api -X DELETE "repos/${{ github.repository }}/actions/runners/${{ steps.register.outputs.runner_id }}" || true
+
+    # The smoke test job would otherwise stay queued for a runner that never comes
+    - name: Cancel the run
+      if: failure()
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
+
+  smoke-test:
+    name: Smoke test on the built runner
+    needs: build
+    runs-on: test-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+    - name: Check out (JavaScript action)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        sparse-checkout: README.md
+
+    - name: Upload an artifact (JavaScript action talking to the Actions service)
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: smoke-test
+        path: README.md
+        retention-days: 1
+
+    - name: Run a container
+      run: docker run --rm ubuntu:24.04 uname -m
+
+  release:
+    name: Release github-actions-runner v${{ needs.build.outputs.version-number }}
+    needs: [build, smoke-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download the built runner
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ needs.build.outputs.artifact-name }}
+        path: _package
+
     - name: Create GitHub Release
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       with:
-        tag_name: ${{ steps.set-tag.outputs.tag_name }}
+        tag_name: ${{ needs.build.outputs.tag-name }}
         target_commitish: ${{ github.sha }}
-        name: "GitHub Actions Runner ${{ steps.check-version.outputs.runner_version }} for RISC-V"
+        name: "GitHub Actions Runner ${{ needs.build.outputs.version-number }} for RISC-V"
         body: |
           # GitHub Actions Runner for RISC-V
 
-          **Version:** ${{ steps.check-version.outputs.runner_version }}
+          **Version:** ${{ needs.build.outputs.version-number }}
           **Architecture:** linux-riscv64
           **Target Framework:** net8.0
-          **Upstream tag:** ${{ steps.resolve-version.outputs.upstream_tag }}
+          **Upstream tag:** v${{ needs.build.outputs.version-number }}
 
           Built directly from upstream `actions/runner` at the tag above, with RISC-V patches applied at build time. The fork is not modified.
 
           ## Installation
           ```bash
-          wget https://github.com/${{ github.repository }}/releases/download/${{ steps.set-tag.outputs.tag_name }}/actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}.tar.gz
+          wget https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag-name }}/actions-runner-linux-riscv64-${{ needs.build.outputs.version-number }}.tar.gz
           mkdir actions-runner && cd actions-runner
-          tar xzf ../actions-runner-linux-riscv64-${{ steps.check-version.outputs.runner_version }}.tar.gz
+          tar xzf ../actions-runner-linux-riscv64-${{ needs.build.outputs.version-number }}.tar.gz
           ./config.sh --url https://github.com/YOUR-ORG/YOUR-REPO --token YOUR-TOKEN
           ./run.sh
           ```
