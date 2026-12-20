@@ -9,7 +9,7 @@ Based on [Cloud-V-10xE/github-runner-riscv](https://github.com/Cloud-V-10xE/gith
 ## Workflows
 
 - `build.yml`: builds one upstream version on a `ubuntu-24.04-riscv` runner and creates the release. Run it manually with `gh workflow run build.yml -f version=<version>`.
-- `check-upstream.yml`: runs weekly and triggers `build.yml` for every upstream release >= 2.337.0 that has no release here yet.
+- `check-upstream.yml`: runs weekly and triggers `build.yml` for every upstream release >= 2.339.0 that has no release here yet.
 
 ## Install
 
