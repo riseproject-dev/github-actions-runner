@@ -11,6 +11,8 @@ Based on [Cloud-V-10xE/github-runner-riscv](https://github.com/Cloud-V-10xE/gith
 - `build.yml`: builds one upstream version on a `ubuntu-24.04-riscv` runner and creates the release. Run it manually with `gh workflow run build.yml -f version=<version>`.
 - `check-upstream.yml`: runs weekly and triggers `build.yml` for every upstream release >= 2.339.0 that has no release here yet.
 
+Each supported version has a `patches/<version>/` directory with the `*.patch` files applied to upstream and a `nodejs-versions` file listing the Node.js versions to bundle, one per line, downloaded from [unofficial-builds.nodejs.org](https://unofficial-builds.nodejs.org/). The build fails if a Node.js major that upstream bundles is missing from that file.
+
 ## Install
 
 ```bash

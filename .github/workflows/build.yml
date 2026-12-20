@@ -149,9 +149,14 @@ jobs:
 
     - name: Download and setup Node.js for RISC-V
       run: |
-        # Same Node.js versions upstream bundles for this runner version
-        NODE_VERSIONS=$(grep -oP '^NODE\d+_VERSION="\K[^"]+' src/Misc/externals.sh)
-        [ -n "$NODE_VERSIONS" ] || { echo "❌ No NODE*_VERSION in src/Misc/externals.sh"; exit 1; }
+        VERSIONS_FILE="_riscv/patches/${{ steps.resolve-version.outputs.runner_version }}/nodejs-versions"
+        [ -f "$VERSIONS_FILE" ] || { echo "❌ Missing $VERSIONS_FILE"; exit 1; }
+        NODE_VERSIONS=$(grep -vE '^\s*(#|$)' "$VERSIONS_FILE" || true)
+        [ -n "$NODE_VERSIONS" ] || { echo "❌ No Node.js versions in $VERSIONS_FILE"; exit 1; }
+        # The runner picks node by major (externals/node<major>), so every major upstream bundles must be shipped
+        for UPSTREAM in $(grep -oP '^NODE\d+_VERSION="\K[^"]+' src/Misc/externals.sh); do
+          grep -qx "${UPSTREAM%%.*}\..*" <<<"$NODE_VERSIONS" || { echo "❌ Upstream bundles node $UPSTREAM, $VERSIONS_FILE has no node${UPSTREAM%%.*}"; exit 1; }
+        done
         for NODE_VERSION in $NODE_VERSIONS; do
           NODE_DIR="_layout/externals/node${NODE_VERSION%%.*}"
           mkdir -p "$NODE_DIR"
