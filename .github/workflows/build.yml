@@ -160,7 +160,12 @@ jobs:
           done
           NODE_DIR="_layout/externals/node${NODE_VERSION%%.*}"
           mkdir -p "$NODE_DIR"
-          wget -q -O node-riscv64.tar.gz "https://unofficial-builds.nodejs.org/download/release/v$NODE_VERSION/node-v$NODE_VERSION-linux-riscv64.tar.gz"
+          NODE_URL="https://unofficial-builds.nodejs.org/download/release/v$NODE_VERSION"
+          NODE_TARBALL="node-v$NODE_VERSION-linux-riscv64.tar.gz"
+          wget -q -O node-riscv64.tar.gz "$NODE_URL/$NODE_TARBALL"
+          NODE_SHA256=$(wget -q -O - "$NODE_URL/SHASUMS256.txt" | awk -v f="$NODE_TARBALL" '$2 == f { print $1 }')
+          [ -n "$NODE_SHA256" ] || { echo "❌ No checksum for $NODE_TARBALL in SHASUMS256.txt"; exit 1; }
+          echo "$NODE_SHA256  node-riscv64.tar.gz" | sha256sum -c -
           tar -xzf node-riscv64.tar.gz -C "$NODE_DIR" --strip-components=1
           rm node-riscv64.tar.gz
           chmod +x "$NODE_DIR/bin/node"
