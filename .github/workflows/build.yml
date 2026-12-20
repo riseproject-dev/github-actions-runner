@@ -169,6 +169,12 @@ jobs:
           tar -xzf node-riscv64.tar.gz -C "$NODE_DIR" --strip-components=1
           rm node-riscv64.tar.gz
           chmod +x "$NODE_DIR/bin/node"
+          # --version never starts V8, so it passes even for a node that crashes on any JS
+          "$NODE_DIR/bin/node" -e '
+            const crypto = require("crypto"), zlib = require("zlib");
+            let s = 0; for (let i = 0; i < 1e6; i++) s += i % 7;
+            const h = crypto.createHash("sha256").update(zlib.gzipSync(JSON.stringify({ s }))).digest("hex");
+            console.log(process.version, process.arch, h.slice(0, 12));'
           echo "✅ $NODE_DIR: $("$NODE_DIR/bin/node" --version)"
         done
 
